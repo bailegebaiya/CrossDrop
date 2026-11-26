@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>CrossDrop 使用局域网发现你的其他电脑，并直接加密传输文件。</string>
+<key>NSBonjourServices</key><array><string>_crossdrop._tcp</string></array>
+</dict></plist>
