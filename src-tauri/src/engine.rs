@@ -30,10 +30,10 @@ struct Identity {
     name: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct Plan {
-    manifest: Manifest,
-    sources: Vec<Option<PathBuf>>,
-    peer_id: String,
+pub(crate) struct Plan {
+    pub(crate) manifest: Manifest,
+    pub(crate) sources: Vec<Option<PathBuf>>,
+    pub(crate) peer_id: String,
 }
 pub struct Engine {
     pub store: Store,

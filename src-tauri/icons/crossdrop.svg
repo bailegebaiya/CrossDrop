@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1=".06" y1=".02" x2=".96" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#258973"/>
+      <stop offset=".52" stop-color="#145a54"/>
+      <stop offset="1" stop-color="#102f3b"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".18" cy=".11" r=".77">
+      <stop stop-color="#7af4bb" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#7af4bb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#c4ffe3" stop-opacity=".60"/>
+      <stop offset=".85" stop-color="#78dbc4" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#78dbc4" stop-opacity=".27"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="0" y1="0" x2="1" y2=".7">
+      <stop stop-color="#b4ffda"/>
+      <stop offset="1" stop-color="#71e1d4"/>
+    </linearGradient>
+  </defs>
+  <rect x="70" y="85" width="884" height="884" rx="214" fill="#0b2c31" opacity=".16"/>
+  <rect x="72" y="75" width="880" height="880" rx="210" fill="#0b2c31" opacity=".26"/>
+  <rect x="72" y="66" width="880" height="880" rx="210" fill="url(#tile)"/>
+  <rect x="72" y="66" width="880" height="880" rx="210" fill="url(#light)"/>
+  <rect x="81" y="75" width="862" height="862" rx="201" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="77">
+    <g stroke="#082a34" opacity=".35" transform="translate(0 12)">
+      <path d="M285 382h427m-116-116 116 116-116 116"/>
+      <path d="M739 631H312m116-116L312 631l116 116"/>
+    </g>
+    <path d="M285 382h427m-116-116 116 116-116 116" stroke="#f4fff9"/>
+    <path d="M739 631H312m116-116L312 631l116 116" stroke="url(#mint)"/>
+  </g>
+</svg>

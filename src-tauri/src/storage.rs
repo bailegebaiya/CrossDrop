@@ -72,6 +72,18 @@ impl Store {
             .context("无法保存传输记录")?;
         Ok(())
     }
+    pub fn job_by_id(&self, id: &str) -> Result<Option<Job>> {
+        let body = self
+            .db()?
+            .query_row("SELECT body FROM jobs WHERE id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .context("无法读取本地传输记录")?;
+        body.map(|body| serde_json::from_str(&body))
+            .transpose()
+            .context("传输记录格式无效")
+    }
     pub fn jobs(&self) -> Result<Vec<Job>> {
         let c = self.db()?;
         let mut s = c.prepare("SELECT body FROM jobs ORDER BY rowid DESC LIMIT 200")?;
@@ -185,11 +197,8 @@ pub fn collect(paths: &[String]) -> Result<(Manifest, Vec<Option<PathBuf>>)> {
                 },
                 directory,
             });
-            sources.push(if directory {
-                None
-            } else {
-                Some(item.path().to_path_buf())
-            });
+            // Keep the original location of files and folders, including empty folders.
+            sources.push(Some(item.path().to_path_buf()));
         }
     }
     let m = Manifest {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -30,6 +30,7 @@ type Snapshot = {
   trusted: Peer[];
   jobs: Job[];
   download: string;
+  discovery_enabled: boolean;
   discovery_error: string;
   fingerprints: Record<string, string>;
 };
@@ -37,6 +38,8 @@ type Snapshot = {
 type Tab = 'transfer' | 'history' | 'settings';
 type Pairing = { peer: Peer; fingerprint: string };
 type Notice = { message: string; detail?: string };
+type TransferItem = { index: number; name: string; directory: boolean };
+type FileAction = 'open' | 'reveal';
 
 const pages = {
   transfer: { title: '文件传输', description: '选择文件或文件夹，然后发送给同一局域网上的设备。', icon: '⇄' },
@@ -56,7 +59,7 @@ const statusLabels: Record<string, string> = {
 
 function parseNotice(fallback: string, error: unknown): Notice {
   const detail = error instanceof Error ? error.message : String(error);
-  if (/^(权限|文件|设备|任务|无法|请先|不支持|路径|原文件|接收|发送|已暂停|缺少|不能|拒绝|不安全|续传|非法|无效|消息|BLAKE3|Windows 保留)/u.test(detail)) {
+  if (/^(权限|文件|设备|任务|无法|请先|不支持|路径|原文件|原位置|原发送|接收|发送|传输|已暂停|缺少|不能|拒绝|不安全|续传|非法|无效|消息|找不到|只能|这条|BLAKE3|Windows 保留)/u.test(detail)) {
     return { message: detail };
   }
 
@@ -109,6 +112,79 @@ function NoticeText({ notice }: { notice: Notice }) {
       <p>{notice.detail}</p>
     </details>}
   </>;
+}
+
+function TransferFileActions({ id, ready }: { id: string; ready: boolean }) {
+  const listId = useId();
+  const [items, setItems] = useState<TransferItem[]>();
+  const [pickerAction, setPickerAction] = useState<FileAction>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Notice>();
+  const hasMultiple = Boolean(items && items.length > 1);
+
+  async function openItem(action: FileAction, index?: number) {
+    const reveal = action === 'reveal';
+    setError(undefined);
+    setPending(true);
+    try {
+      if (index === undefined) {
+        const choices = items ?? await invoke<TransferItem[]>('transfer_items', { id });
+        if (!choices.length) {
+          throw new Error('无法找到此任务的文件或文件夹。');
+        }
+        setItems(choices);
+        if (choices.length > 1) {
+          setPickerAction(current => current === action ? undefined : action);
+          return;
+        }
+        index = choices[0].index;
+      }
+      await invoke('open_transfer_item', { id, index, reveal });
+    } catch (cause) {
+      setError(parseNotice(
+        reveal ? '无法打开文件位置，请确认文件仍在原位置。' : '无法打开项目，请确认文件仍在原位置。',
+        cause,
+      ));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <div className="job-files" aria-busy={pending}>
+    <div className="job-file-actions">
+      <button
+        disabled={!ready || pending}
+        aria-controls={hasMultiple ? listId : undefined}
+        aria-expanded={hasMultiple ? pickerAction === 'open' : undefined}
+        onClick={() => void openItem('open')}
+      >直接打开</button>
+      <button
+        disabled={!ready || pending}
+        aria-controls={hasMultiple ? listId : undefined}
+        aria-expanded={hasMultiple ? pickerAction === 'reveal' : undefined}
+        onClick={() => void openItem('reveal')}
+      >打开文件位置</button>
+    </div>
+    {hasMultiple && <div id={listId} hidden={!pickerAction}>
+      {pickerAction && <>
+        <p className="job-file-hint">{pickerAction === 'reveal' ? '选择要定位的项目' : '选择要打开的项目'}</p>
+        <ul className="job-file-list" aria-label="已传输的项目">
+          {items?.map(item => <li key={item.index}>
+            <div className="job-file-name">
+              <span>{item.name}</span>
+              {item.directory && <small>文件夹</small>}
+            </div>
+            <button
+              aria-label={pickerAction === 'reveal' ? `定位 ${item.name}` : `打开 ${item.name}`}
+              disabled={!ready || pending}
+              onClick={() => void openItem(pickerAction, item.index)}
+            >{pickerAction === 'reveal' ? '打开文件位置' : '直接打开'}</button>
+          </li>)}
+        </ul>
+      </>}
+    </div>}
+    {error && <div className="job-error" role="alert"><NoticeText notice={error}/></div>}
+  </div>;
 }
 
 function TrustDialog({
@@ -187,6 +263,7 @@ function App() {
   const [paths, setPaths] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const [changingDiscovery, setChangingDiscovery] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [tab, setTab] = useState<Tab>('transfer');
   const [pairing, setPairing] = useState<Pairing>();
@@ -216,6 +293,10 @@ function App() {
         setRates(currentRates);
         setState(next);
         setServiceError(undefined);
+        if (!next.discovery_enabled) {
+          setSelected('');
+          setPairing(undefined);
+        }
       } catch (cause) {
         setServiceError(parseNotice('无法读取传输状态。请重启 CrossDrop 后重试。', cause));
       }
@@ -310,16 +391,39 @@ function App() {
     }
   }
 
+  async function changeDiscovery(enabled: boolean) {
+    setError(undefined);
+    setChangingDiscovery(true);
+    try {
+      await invoke('set_discovery', { enabled });
+    } catch (cause) {
+      setError(parseNotice('无法更改附近设备发现设置，请重试。', cause));
+    } finally {
+      // The saved setting can change even if stopping the discovery service reports an error.
+      await refreshInFlight.current;
+      await refresh();
+      setChangingDiscovery(false);
+    }
+  }
+
   const jobs = state?.jobs ?? [];
-  const peers = state?.peers ?? [];
+  const serviceReady = Boolean(state && !serviceError);
+  const discoveryEnabled = state?.discovery_enabled ?? false;
+  const discovering = serviceReady && discoveryEnabled && !state?.discovery_error;
+  const peers = discovering ? state?.peers ?? [] : [];
   const trusted = state?.trusted ?? [];
   const target = peers.find(peer => peer.id === selected);
   const targetTrusted = target && isTrusted(target, trusted);
-  const serviceReady = Boolean(state && !serviceError);
-  const discovering = serviceReady && !state?.discovery_error;
   const visibleJobs = tab === 'history' ? jobs : jobs.slice(0, 4);
+  const discoveryStatus = !desktop ? '浏览器预览'
+    : !serviceReady ? '局域网发现未就绪'
+    : !discoveryEnabled ? '局域网发现已关闭'
+    : discovering ? '局域网发现已开启'
+    : '局域网发现不可用';
   const sendInstruction = sending ? '正在读取并校验所选文件…'
     : !serviceReady ? '正在等待桌面服务。'
+    : !discoveryEnabled ? '开启附近设备发现后可选择接收设备。'
+    : !discovering ? '暂时无法发现附近设备。'
     : !selected ? '请选择一台接收设备。'
     : !target ? '所选设备已离线，请选择其他设备。'
     : !targetTrusted ? '请先核对设备指纹并互相信任。'
@@ -328,7 +432,10 @@ function App() {
 
   return <div className="shell">
     <aside>
-      <div className="brand"><span className="logo" aria-hidden="true">↗</span>CrossDrop</div>
+      <div className="brand">
+        <img className="logo" src={new URL('../src-tauri/icons/128x128.png?no-inline', import.meta.url).href} alt="" />
+        CrossDrop
+      </div>
       <nav aria-label="主导航">
         {(Object.keys(pages) as Tab[]).map(key => (
           <button
@@ -346,7 +453,7 @@ function App() {
         <span className={`dot ${discovering ? 'online' : ''}`} aria-hidden="true"/>
         <div>
           <strong>{displayName(state?.me.name)}</strong>
-          <small>{discovering ? '局域网发现已启动' : desktop ? '局域网发现未就绪' : '浏览器预览'}</small>
+          <small>{discoveryStatus}</small>
         </div>
       </div>
     </aside>
@@ -359,7 +466,7 @@ function App() {
       {!desktop && <div className="notice">当前为界面预览。请使用桌面应用发现设备和发送文件。</div>}
       {serviceError && <div className="error" role="alert"><NoticeText notice={serviceError}/></div>}
       {state?.discovery_error && <div className="error" role="alert">
-        <NoticeText notice={parseNotice('无法启动设备发现。请检查本机网络权限和防火墙。', state.discovery_error)}/>
+        <NoticeText notice={parseNotice('设备发现出现问题，请查看诊断详情。', state.discovery_error)}/>
       </div>}
       {error && <div className="error" role="alert">
         <button onClick={() => setError(undefined)}>关闭</button>
@@ -392,8 +499,18 @@ function App() {
         </section>
         <section aria-labelledby="devices-title">
           <div className="section-title">
-            <h2 id="devices-title">附近设备 <small>{peers.length} 台</small></h2>
-            {discovering && <span className="searching">正在发现</span>}
+            <h2 id="devices-title">附近设备 {discovering && <small>{peers.length} 台</small>}</h2>
+            <button
+              className="discovery-switch"
+              role="switch"
+              aria-checked={discoveryEnabled}
+              aria-label="附近设备发现"
+              disabled={!serviceReady || changingDiscovery}
+              onClick={() => void changeDiscovery(!discoveryEnabled)}
+            >
+              <span>设备发现</span>
+              <span className="discovery-switch-track" aria-hidden="true"/>
+            </button>
           </div>
           <div className="devices">
             {peers.map(peer => {
@@ -419,16 +536,18 @@ function App() {
               </div>;
             })}
             {!peers.length && <div className="empty">
-              {discovering
-                ? '暂未发现设备。请在另一台电脑打开 CrossDrop，确认两台电脑连接同一局域网并允许本地网络访问。'
-                : '发现服务就绪后，附近的设备会出现在这里。'}
+              {serviceReady && !discoveryEnabled
+                ? '设备发现已关闭。本机已停止搜索和广播，正在传输的任务可继续。'
+                : discovering
+                  ? '暂未发现设备。请在另一台电脑打开 CrossDrop，确认两台电脑连接同一局域网并允许本地网络访问。'
+                  : '发现服务就绪后，附近的设备会出现在这里。'}
             </div>}
           </div>
           <div className="send-row">
             <span role="status">{sendInstruction}</span>
             <button
               className="primary"
-              disabled={!serviceReady || !targetTrusted || !paths.length || sending}
+              disabled={!serviceReady || !targetTrusted || !paths.length || sending || changingDiscovery}
               onClick={() => void sendFiles()}
             >{sending ? '准备中…' : '发送'}</button>
           </div>
@@ -485,6 +604,7 @@ function App() {
               >继续传输</button>}
             </div>
             <progress aria-label={`${jobTitle}的传输进度`} value={percent} max={100}/>
+            {job.status === 'complete' && <TransferFileActions id={job.id} ready={serviceReady}/>}
             {job.error && job.status !== 'paused' && <div className="job-error">
               <NoticeText notice={parseNotice('传输遇到问题，请检查设备连接和文件后重试。', job.error)}/>
             </div>}
