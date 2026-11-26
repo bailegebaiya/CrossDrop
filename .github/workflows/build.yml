@@ -1,0 +1,196 @@
+name: Build and release CrossDrop
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crossdrop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS（通用）
+            runner: macos-15
+            target: universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            bundles: app,dmg
+            artifact: macos-universal
+          - platform: Windows x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            rust-targets: x86_64-pc-windows-msvc
+            bundles: nsis
+            artifact: windows-x64
+          - platform: Windows ARM64
+            runner: windows-11-vs2026-arm
+            target: aarch64-pc-windows-msvc
+            rust-targets: aarch64-pc-windows-msvc
+            bundles: nsis
+            artifact: windows-arm64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt, clippy
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.artifact }}
+      - name: Check version and release tag
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+
+          const versions = [
+            JSON.parse(readFileSync('package.json', 'utf8')).version,
+            JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')).version,
+            JSON.parse(execFileSync('cargo', [
+              'metadata', '--locked', '--no-deps', '--format-version', '1',
+              '--manifest-path', 'src-tauri/Cargo.toml',
+            ], { encoding: 'utf8' })).packages.find(pkg => pkg.name === 'crossdrop').version,
+          ];
+          if (new Set(versions).size !== 1) {
+            throw new Error(`Version mismatch between package.json, Tauri, and Cargo (${versions.join(', ')})`);
+          }
+          const tag = process.env.GITHUB_REF_NAME;
+          if (process.env.GITHUB_REF_TYPE === 'tag' && (!/^v\d+\.\d+\.\d+$/.test(tag) || tag !== `v${versions[0]}`)) {
+            throw new Error(`Release tag "${tag}" must match the application version v${versions[0]}`);
+          }
+          JS
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Package installer
+        run: pnpm tauri build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      - name: Verify macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app='src-tauri/target/universal-apple-darwin/release/bundle/macos/CrossDrop.app'
+          architectures=$(lipo -archs "$app/Contents/MacOS/crossdrop")
+          [[ " $architectures " == *' arm64 '* && " $architectures " == *' x86_64 '* ]]
+          codesign --verify --deep --strict "$app"
+          hdiutil verify src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+      - name: Stage installer
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET_PLATFORM: ${{ matrix.artifact }}
+        run: |
+          output="src-tauri/target/$TARGET/release/bundle"
+          version=$(node -p 'require("./package.json").version')
+          mkdir -p installers
+          shopt -s nullglob
+          case "$ASSET_PLATFORM" in
+            macos-universal)
+              installers=("$output"/dmg/*.dmg)
+              filename="CrossDrop_${version}_macOS_Universal.dmg"
+              ;;
+            windows-*)
+              installers=("$output"/nsis/*-setup.exe)
+              filename="CrossDrop_${version}_Windows_${ASSET_PLATFORM#windows-}_Setup.exe"
+              ;;
+          esac
+          if (( ${#installers[@]} != 1 )); then
+            echo "Expected exactly one installer in $output" >&2
+            exit 1
+          fi
+          cp "${installers[0]}" "installers/$filename"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.artifact }}
+          path: installers/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+      - name: Check release assets
+        working-directory: installers
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          files=(
+            "CrossDrop_${version}_macOS_Universal.dmg"
+            "CrossDrop_${version}_Windows_x64_Setup.exe"
+            "CrossDrop_${version}_Windows_arm64_Setup.exe"
+          )
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="docs/releases/$TAG.md"
+          if [[ ! -f "$notes" ]]; then
+            notes="$RUNNER_TEMP/CrossDrop-release.md"
+            cat > "$notes" <<'NOTES'
+          CrossDrop 是 macOS 与 Windows 的局域网文件传输工具。
+
+          - macOS 通用版 DMG 支持 Apple Silicon 和 Intel。
+          - Windows 分别提供 x64 和 ARM64 安装程序。
+          - 下载后可用 `SHA256SUMS.txt` 检查文件完整性。
+          NOTES
+          fi
+          if gh release view "$TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/release-draft"; then
+            if [[ "$(cat "$RUNNER_TEMP/release-draft")" != true ]]; then
+              echo "Release $TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --title "CrossDrop $TAG" --notes-file "$notes"
+          fi
+          gh release upload "$TAG" installers/*.dmg installers/*.exe installers/SHA256SUMS.txt --clobber
+          gh release edit "$TAG" --verify-tag --draft=false --latest
